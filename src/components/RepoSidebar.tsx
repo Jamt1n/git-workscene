@@ -107,8 +107,17 @@ export function RepoSidebar({
               <Bell size={16} />
             )}
           </button>
-          <button title="Refresh" onClick={onRefresh} disabled={loading}>
-            <RefreshCw size={16} />
+          <button
+            title="Check remote and refresh"
+            aria-label="Check remote and refresh"
+            onClick={onRefresh}
+            disabled={loading}
+          >
+            {loading ? (
+              <LoaderCircle className="loading-icon" size={16} />
+            ) : (
+              <RefreshCw size={16} />
+            )}
           </button>
         </div>
       </header>

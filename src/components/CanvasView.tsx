@@ -13,7 +13,13 @@ import {
   useNodesState,
 } from "@xyflow/react";
 import { useEffect, useMemo } from "react";
-import type { GitEdgeData, GitFlowNode, GitGraph, GitNodeData } from "../lib/graph";
+import type {
+  GitEdgeData,
+  GitFlowNode,
+  GitGraph,
+  GitNodeData,
+  RemoteStatus,
+} from "../lib/graph";
 
 interface CanvasViewProps {
   graph: GitGraph;
@@ -84,6 +90,7 @@ function GitNodeCard({ data, selected }: NodeProps<GitFlowNode>) {
         `git-node-${node.kind}`,
         selected ? "is-selected" : "",
         node.isActive ? "is-current-branch" : "",
+        remoteNeedsAttention(node.remoteStatus) ? `remote-${node.remoteStatus}` : "",
       ].filter(Boolean).join(" ")}
     >
       {node.handles?.target.map((id, index) => (
@@ -98,6 +105,13 @@ function GitNodeCard({ data, selected }: NodeProps<GitFlowNode>) {
         />
       ))}
       <div className="node-kind">{node.kind}</div>
+      {remoteNeedsAttention(node.remoteStatus) ? (
+        <span
+          className="remote-sync-dot"
+          aria-label={remoteStatusLabel(node.remoteStatus)}
+          title={remoteStatusLabel(node.remoteStatus)}
+        />
+      ) : null}
       <div className="node-title">{node.title}</div>
       <div className="node-subtitle">{node.subtitle}</div>
       <div className="node-badges">
@@ -118,6 +132,19 @@ function GitNodeCard({ data, selected }: NodeProps<GitFlowNode>) {
       ))}
     </div>
   );
+}
+
+function remoteNeedsAttention(status?: RemoteStatus) {
+  return Boolean(status && status !== "local" && status !== "synced");
+}
+
+function remoteStatusLabel(status?: RemoteStatus) {
+  if (status === "ahead") return "Local branch has commits not on remote";
+  if (status === "behind") return "Remote has newer commits";
+  if (status === "diverged") return "Local and remote have diverged";
+  if (status === "missing") return "Remote tracking branch is missing";
+  if (status === "stale") return "Remote changed since the local cache was last fetched";
+  return "Remote is in sync";
 }
 
 function GitCurveEdge({

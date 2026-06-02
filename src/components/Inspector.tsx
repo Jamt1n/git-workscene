@@ -1,4 +1,5 @@
 import {
+  ArchiveRestore,
   ChevronDown,
   Code2,
   Check,
@@ -8,7 +9,6 @@ import {
   GitBranch,
   GitCommit,
   GitPullRequestArrow,
-  Download,
   Loader2,
   ShieldAlert,
   Terminal,
@@ -55,10 +55,10 @@ interface InspectorProps {
   previewLoading?: boolean;
   previewBusy?: boolean;
   onOpen: (path: string, kind: "finder" | "terminal" | "editor") => ActionResult;
-  onFetch: (repoPath: string) => ActionResult;
   onPull: (path: string) => ActionResult;
   onPush: (path: string) => ActionResult;
   onStash: (path: string) => ActionResult;
+  onPopStash: (repoPath: string, stash: string) => ActionResult;
   onCreateWorktree: (repoPath: string, branch: string, worktreePath: string) => ActionResult;
   onCheckoutBranch: (repoPath: string, branch: string) => ActionResult;
   onFastForwardBranch: (repoPath: string, branch: string) => ActionResult;
@@ -84,10 +84,10 @@ export function Inspector({
   previewLoading = false,
   previewBusy = false,
   onOpen,
-  onFetch,
   onPull,
   onPush,
   onStash,
+  onPopStash,
   onCreateWorktree,
   onCheckoutBranch,
   onFastForwardBranch,
@@ -139,12 +139,15 @@ export function Inspector({
           data.behind ?? 0,
           data.lastCommitSha ?? "",
           data.upstreamTipSha ?? "",
+          data.remoteChecked ? "remote-checked" : "",
+          data.remoteTipSha ?? "",
         ].join("\0")
       : "";
   const changesKeyRef = useRef(changesKey);
   const changesLoadingKeyRef = useRef<string | null>(null);
   const commitKeyRef = useRef(commitKey);
   const commitLoadingKeyRef = useRef<string | null>(null);
+  const selectedNodeIdRef = useRef(selectedNode?.id ?? "");
   const actionNoticeTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const pathValue = data ? (data.path ?? data.repoPath) : "";
@@ -175,7 +178,14 @@ export function Inspector({
   }, [changesKey, dirtyCount]);
 
   useEffect(() => {
+    selectedNodeIdRef.current = selectedNode?.id ?? "";
     setCreateWorktreeDraft(null);
+    setActiveAction(null);
+    setActionNotice(null);
+    if (actionNoticeTimerRef.current) {
+      window.clearTimeout(actionNoticeTimerRef.current);
+      actionNoticeTimerRef.current = null;
+    }
   }, [selectedNode?.id]);
 
   useEffect(
@@ -201,6 +211,7 @@ export function Inspector({
 
   async function runAction(actionId: string, successMessage: string, action: () => ActionResult) {
     if (activeAction) return false;
+    const actionNodeId = selectedNodeIdRef.current;
     if (actionNoticeTimerRef.current) {
       window.clearTimeout(actionNoticeTimerRef.current);
     }
@@ -209,8 +220,10 @@ export function Inspector({
     try {
       const result = await action();
       if (result !== false) {
-        setActionNotice(successMessage);
-        actionNoticeTimerRef.current = window.setTimeout(() => setActionNotice(null), 2200);
+        if (selectedNodeIdRef.current === actionNodeId) {
+          setActionNotice(successMessage);
+          actionNoticeTimerRef.current = window.setTimeout(() => setActionNotice(null), 2200);
+        }
         return true;
       }
       return false;
@@ -218,7 +231,9 @@ export function Inspector({
       // The parent action owns error presentation; keep the inspector button state tidy.
       return false;
     } finally {
-      setActiveAction(null);
+      if (selectedNodeIdRef.current === actionNodeId) {
+        setActiveAction(null);
+      }
     }
   }
 
@@ -327,14 +342,19 @@ export function Inspector({
   const checkoutBusy = activeAction === checkoutActionId;
   const fastForwardActionId = data?.branch ? `fast-forward:${data.branch}` : "fast-forward";
   const fastForwardBusy = activeAction === fastForwardActionId;
+  const stashId =
+    typeof data?.stashId === "string"
+      ? data.stashId
+      : data?.kind === "stash"
+        ? data.title
+        : "";
+  const popStashActionId = stashId ? `pop-stash:${stashId}` : "pop-stash";
+  const popStashBusy = activeAction === popStashActionId;
   const showFastForward =
     data?.kind === "branch" &&
-    Boolean(data.branch && data.upstream && Number(data.behind ?? 0) > 0);
-  const fastForwardBlocked = Number(data?.ahead ?? 0) > 0;
-  const fetchSuccessMessage =
-    data?.kind === "branch" && data.upstream
-      ? "Fetched remote refs; local branch is unchanged"
-      : "Fetched remote refs";
+    !data.isActive &&
+    Boolean(data.branch && data.upstream && Number(data.behind ?? 0) > 0) &&
+    Number(data.ahead ?? 0) === 0;
   const commitInsight =
     data?.kind === "branch" && data.branch && (commitRows.length || !commitLoading)
       ? summarizeCommitInsight(data, commitRows, hasMoreCommits)
@@ -454,17 +474,6 @@ export function Inspector({
               </>
             ) : null}
 
-            <button
-              title="Fetch"
-              disabled={actionsDisabled}
-              onClick={() =>
-                void runAction("fetch", fetchSuccessMessage, () => onFetch(data.repoPath))
-              }
-            >
-              {activeAction === "fetch" ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
-              <span>{activeAction === "fetch" ? "Fetching..." : "Fetch"}</span>
-            </button>
-
             {data.kind === "repository" ? (
               <>
                 <button
@@ -517,20 +526,22 @@ export function Inspector({
                   )}
                   <span>{activeAction === "push" ? "Pushing..." : "Push"}</span>
                 </button>
-                <button
-                  title="Stash"
-                  disabled={actionsDisabled}
-                  onClick={() =>
-                    void runAction("stash", "Stashed worktree changes", () => onStash(data.path!))
-                  }
-                >
-                  {activeAction === "stash" ? (
-                    <Loader2 className="spin" size={16} />
-                  ) : (
-                    <ShieldAlert size={16} />
-                  )}
-                  <span>{activeAction === "stash" ? "Stashing..." : "Stash"}</span>
-                </button>
+                {dirtyCount > 0 ? (
+                  <button
+                    title="Stash local changes"
+                    disabled={actionsDisabled}
+                    onClick={() =>
+                      void runAction("stash", "Stashed worktree changes", () => onStash(data.path!))
+                    }
+                  >
+                    {activeAction === "stash" ? (
+                      <Loader2 className="spin" size={16} />
+                    ) : (
+                      <ShieldAlert size={16} />
+                    )}
+                    <span>{activeAction === "stash" ? "Stashing..." : "Stash changes"}</span>
+                  </button>
+                ) : null}
                 {!data.isMainWorktree ? (
                   <button
                     className="danger"
@@ -563,37 +574,32 @@ export function Inspector({
                     <span>{activeAction === "pull" ? "Pulling..." : "Pull"}</span>
                   </button>
                 ) : null}
-                <button
-                  className={data.isActive ? "success" : ""}
-                  title={data.isActive ? "This branch is already checked out" : "Checkout branch"}
-                  disabled={actionsDisabled || data.isActive}
-                  aria-busy={checkoutBusy}
-                  onClick={() =>
-                    void runAction(checkoutActionId, `Checked out ${data.branch}`, () =>
-                      onCheckoutBranch(data.repoPath, data.branch!),
-                    )
-                  }
-                >
-                  {checkoutBusy ? (
-                    <Loader2 className="spin" size={16} />
-                  ) : (
-                    <Check size={16} />
-                  )}
-                  <span>
-                    {checkoutBusy ? "Switching..." : data.isActive ? "Current" : "Checkout"}
-                  </span>
-                </button>
+                {!data.isActive ? (
+                  <button
+                    title="Checkout branch"
+                    disabled={actionsDisabled}
+                    aria-busy={checkoutBusy}
+                    onClick={() =>
+                      void runAction(checkoutActionId, `Checked out ${data.branch}`, () =>
+                        onCheckoutBranch(data.repoPath, data.branch!),
+                      )
+                    }
+                  >
+                    {checkoutBusy ? (
+                      <Loader2 className="spin" size={16} />
+                    ) : (
+                      <Check size={16} />
+                    )}
+                    <span>{checkoutBusy ? "Switching..." : "Checkout"}</span>
+                  </button>
+                ) : null}
                 {showFastForward ? (
                   <button
-                    title={
-                      fastForwardBlocked
-                        ? "Branch has local commits; update is not a safe fast-forward"
-                        : `Update local ${data.branch} to ${data.upstream}`
-                    }
-                    disabled={actionsDisabled || fastForwardBlocked}
+                    title={`Fast-forward ${data.branch} to ${data.upstream}`}
+                    disabled={actionsDisabled}
                     aria-busy={fastForwardBusy}
                     onClick={() =>
-                      void runAction(fastForwardActionId, `Updated local ${data.branch}`, () =>
+                      void runAction(fastForwardActionId, `Fast-forwarded ${data.branch}`, () =>
                         onFastForwardBranch(data.repoPath, data.branch!),
                       )
                     }
@@ -603,17 +609,19 @@ export function Inspector({
                     ) : (
                       <GitPullRequestArrow size={16} />
                     )}
-                    <span>{fastForwardBusy ? "Updating..." : "Update local"}</span>
+                    <span>{fastForwardBusy ? "Updating..." : "Fast-forward"}</span>
                   </button>
                 ) : null}
-                <button
-                  title="Create worktree"
-                  disabled={actionsDisabled}
-                  onClick={() => openCreateWorktreeDialog(data.repoPath, data.branch!)}
-                >
-                  <GitBranch size={16} />
-                  <span>Worktree</span>
-                </button>
+                {!data.isActive ? (
+                  <button
+                    title="Create worktree"
+                    disabled={actionsDisabled}
+                    onClick={() => openCreateWorktreeDialog(data.repoPath, data.branch!)}
+                  >
+                    <GitBranch size={16} />
+                    <span>Worktree</span>
+                  </button>
+                ) : null}
                 <button
                   className="danger"
                   title="Preview delete branch"
@@ -624,6 +632,26 @@ export function Inspector({
                   <span>Delete</span>
                 </button>
               </>
+            ) : null}
+
+            {data.kind === "stash" && stashId ? (
+              <button
+                title="Pop stash"
+                disabled={actionsDisabled}
+                aria-busy={popStashBusy}
+                onClick={() =>
+                  void runAction(popStashActionId, `Popped ${stashId}`, () =>
+                    onPopStash(data.repoPath, stashId),
+                  )
+                }
+              >
+                {popStashBusy ? (
+                  <Loader2 className="spin" size={16} />
+                ) : (
+                  <ArchiveRestore size={16} />
+                )}
+                <span>{popStashBusy ? "Popping..." : "Pop stash"}</span>
+              </button>
             ) : null}
           </div>
 
@@ -1290,7 +1318,21 @@ function summarizeCommitInsight(
   const mismatchRows = hasUpstream ? rows.filter((row) => row.mismatch) : [];
   const ahead = Number(data.ahead ?? 0);
   const behind = Number(data.behind ?? 0);
-  const remoteMissing = hasUpstream && rows.length > 0 && !rows.some((row) => row.remote);
+  const remoteChecked = data.remoteChecked === true;
+  const liveRemoteSha = typeof data.remoteTipSha === "string" ? data.remoteTipSha : "";
+  const cachedRemoteSha = typeof data.upstreamTipSha === "string" ? data.upstreamTipSha : "";
+  const localSha = typeof data.lastCommitSha === "string" ? data.lastCommitSha : "";
+  const remoteMissing =
+    hasUpstream &&
+    (remoteChecked ? !liveRemoteSha : rows.length > 0 && !rows.some((row) => row.remote));
+  const remoteCacheStale =
+    hasUpstream &&
+    remoteChecked &&
+    Boolean(liveRemoteSha && cachedRemoteSha && liveRemoteSha !== cachedRemoteSha);
+  const localBehindLiveRemote =
+    hasUpstream &&
+    remoteChecked &&
+    Boolean(liveRemoteSha && localSha && liveRemoteSha !== localSha);
 
   if (!hasUpstream) {
     return {
@@ -1307,17 +1349,50 @@ function summarizeCommitInsight(
     return {
       tone: "missing",
       title: "Remote ref missing",
-      detail: `${upstream} is not available locally. Fetch or clean stale upstream config.`,
+      detail: `${upstream} is not available on the remote. Check or clean stale upstream config.`,
       visibleRows: rows,
       latestCommit,
       comparisonMode: false,
     };
   }
 
+  if (remoteCacheStale) {
+    return {
+      tone: "attention",
+      title: "Remote updated",
+      detail: `${upstream} changed on the server; refresh remote refs before comparing commits.`,
+      visibleRows: [],
+      latestCommit,
+      comparisonMode: false,
+    };
+  }
+
+  if (localBehindLiveRemote && !ahead && !behind) {
+    return {
+      tone: "attention",
+      title: "Remote updated",
+      detail: `${upstream} has newer commits on the server.`,
+      visibleRows: [],
+      latestCommit,
+      comparisonMode: false,
+    };
+  }
+
+  if (ahead || behind) {
+    return {
+      tone: "attention",
+      title: `${ahead} ahead / ${behind} behind`,
+      detail: divergenceDetail(upstream, ahead, behind, mismatchRows.length),
+      visibleRows: mismatchRows,
+      latestCommit,
+      comparisonMode: Boolean(mismatchRows.length),
+    };
+  }
+
   if (!mismatchRows.length && rows.length) {
     return {
       tone: "synced",
-      title: ahead || behind ? `Tracking ${ahead} ahead / ${behind} behind` : "In sync",
+      title: "In sync",
       detail: trackingDetail(upstream, ahead, behind, rows.length, hasMore),
       visibleRows: rows,
       latestCommit,
@@ -1325,17 +1400,10 @@ function summarizeCommitInsight(
     };
   }
 
-  const divergenceDetail =
-    ahead === 0 && behind > 0
-      ? `Fetch updated ${upstream}; use Update local to move this branch forward.`
-      : `Showing ${mismatchRows.length} differing commit row${
-          mismatchRows.length === 1 ? "" : "s"
-        } against ${upstream}.`;
-
   return {
     tone: "attention",
-    title: ahead || behind ? `${ahead} ahead / ${behind} behind` : "Commit divergence",
-    detail: divergenceDetail,
+    title: "Commit divergence",
+    detail: divergenceDetail(upstream, ahead, behind, mismatchRows.length),
     visibleRows: mismatchRows,
     latestCommit,
     comparisonMode: true,
@@ -1350,17 +1418,44 @@ function trackingDetail(
   hasMore: boolean,
 ) {
   if (ahead === 0 && behind > 0) {
-    return `Fetch updated ${upstream}; use Update local to move this branch forward.`;
+    return `${upstream} is ahead; fast-forward to move this branch forward.`;
   }
   if (hasMore) return `Latest ${rowCount} commits match ${upstream}.`;
   return `Local history matches ${upstream}.`;
 }
 
+function divergenceDetail(upstream: string, ahead: number, behind: number, mismatchCount: number) {
+  if (ahead === 0 && behind > 0) {
+    return `${upstream} is ahead; fast-forward to move this branch forward.`;
+  }
+  if (ahead > 0 && behind === 0) {
+    return `Local has commits not on ${upstream}. Push when ready.`;
+  }
+  if (ahead > 0 && behind > 0) {
+    return `Local and ${upstream} both have unique commits. Review before pulling or pushing.`;
+  }
+  return `Showing ${mismatchCount} differing commit row${
+    mismatchCount === 1 ? "" : "s"
+  } against ${upstream}.`;
+}
+
 function branchStateLabel(data: GitFlowNode["data"]) {
   const upstream = typeof data.upstream === "string" ? data.upstream : "";
-  if (data.isActive && upstream) return `active in worktree · tracks ${upstream}`;
+  const ahead = Number(data.ahead ?? 0);
+  const behind = Number(data.behind ?? 0);
+  const sync =
+    upstream && ahead && behind
+      ? `diverged from ${upstream}`
+      : upstream && behind
+        ? `${behind} behind ${upstream}`
+        : upstream && ahead
+          ? `${ahead} ahead of ${upstream}`
+          : upstream
+            ? `tracks ${upstream}`
+            : "";
+  if (data.isActive && sync) return `active in worktree · ${sync}`;
   if (data.isActive) return "active in worktree";
-  if (upstream) return `tracks ${upstream}`;
+  if (sync) return sync;
   return "local only";
 }
 

@@ -44,11 +44,14 @@ fn remove_repository(path: String, state: State<'_, AppState>) -> Result<(), Str
 }
 
 #[tauri::command]
-async fn scan_repository(path: String) -> Result<RepositorySnapshot, String> {
+async fn scan_repository(
+    path: String,
+    check_remote: Option<bool>,
+) -> Result<RepositorySnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = git::discover_repository_owner(&PathBuf::from(path))?;
         let repo = RepositoryRecord::from_path(&root);
-        git::scan_repository(&repo)
+        git::scan_repository_with_remote(&repo, check_remote.unwrap_or(false))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -56,6 +59,7 @@ async fn scan_repository(path: String) -> Result<RepositorySnapshot, String> {
 
 #[tauri::command]
 async fn scan_all_repositories(
+    check_remote: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Vec<RepositorySnapshot>, String> {
     let repos = state.storage.list_repositories()?;
@@ -68,7 +72,10 @@ async fn scan_all_repositories(
             match normalized {
                 Ok(normalized_repo) => {
                     if seen.insert(normalized_repo.path.clone()) {
-                        snapshots.push(match git::scan_repository(&normalized_repo) {
+                        snapshots.push(match git::scan_repository_with_remote(
+                            &normalized_repo,
+                            check_remote.unwrap_or(false),
+                        ) {
                             Ok(snapshot) => snapshot,
                             Err(error) => RepositorySnapshot::failed(normalized_repo, error),
                         });
@@ -280,6 +287,13 @@ async fn stash_worktree(worktree_path: String) -> Result<CommandResult, String> 
 }
 
 #[tauri::command]
+async fn pop_stash(repo_path: String, stash: String) -> Result<CommandResult, String> {
+    tauri::async_runtime::spawn_blocking(move || git::pop_stash(&PathBuf::from(repo_path), &stash))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 fn open_path(path: String, kind: String) -> Result<CommandResult, String> {
     git::open_path(&PathBuf::from(path), &kind)
 }
@@ -327,6 +341,7 @@ pub fn run() {
             pull_worktree,
             push_branch,
             stash_worktree,
+            pop_stash,
             open_path
         ])
         .run(tauri::generate_context!())

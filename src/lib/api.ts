@@ -24,12 +24,12 @@ export function removeRepository(path: string) {
   return invoke<void>("remove_repository", { path });
 }
 
-export function scanAllRepositories() {
-  return invoke<RepositorySnapshot[]>("scan_all_repositories");
+export function scanAllRepositories(checkRemote = false) {
+  return invoke<RepositorySnapshot[]>("scan_all_repositories", { checkRemote });
 }
 
-export function scanRepository(path: string) {
-  return invoke<RepositorySnapshot>("scan_repository", { path });
+export function scanRepository(path: string, checkRemote = false) {
+  return invoke<RepositorySnapshot>("scan_repository", { path, checkRemote });
 }
 
 export function deleteWorktreePreview(repoPath: string, worktreePath: string) {
@@ -117,6 +117,10 @@ export function pushBranch(worktreePath: string) {
 
 export function stashWorktree(worktreePath: string) {
   return invoke<CommandResult>("stash_worktree", { worktreePath });
+}
+
+export function popStash(repoPath: string, stash: string) {
+  return invoke<CommandResult>("pop_stash", { repoPath, stash });
 }
 
 export function openPath(path: string, kind: "finder" | "terminal" | "editor") {

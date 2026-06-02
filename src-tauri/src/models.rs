@@ -116,6 +116,8 @@ pub struct BranchSnapshot {
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
+    pub remote_checked: bool,
+    pub remote_tip_sha: Option<String>,
     pub is_merged_to_default: bool,
     pub worktree_path: Option<String>,
     pub last_commit: Option<CommitSummary>,

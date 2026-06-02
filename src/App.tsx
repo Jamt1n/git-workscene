@@ -29,6 +29,7 @@ import { buildGraph, type BranchMode, type GitFlowNode } from "./lib/graph";
 import type { RepositorySnapshot, SafetyPreview } from "./lib/types";
 
 const AUTO_REFRESH_INTERVAL_MS = 3000;
+const REMOTE_REFRESH_INTERVAL_MS = 60000;
 const INSPECTOR_MIN_WIDTH = 320;
 const INSPECTOR_MAX_WIDTH = 720;
 const INSPECTOR_DEFAULT_WIDTH = 380;
@@ -78,6 +79,7 @@ export default function App() {
   const selectedRepoPathRef = useRef<string | null>(null);
   const autoRefreshBlockedRef = useRef(false);
   const autoRefreshInFlightRef = useRef(false);
+  const remoteRefreshInFlightRef = useRef(false);
   const previewBusyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -110,6 +112,7 @@ export default function App() {
     try {
       const nextSnapshots = await api.scanAllRepositories();
       if (requestId !== refreshRequestId.current) return;
+      snapshotsRef.current = nextSnapshots;
       startTransition(() => {
         setSnapshots(nextSnapshots);
       });
@@ -128,7 +131,7 @@ export default function App() {
   const refreshRepository = useCallback(
     async (
       repoPath: string,
-      options: { quiet?: boolean; ignoreErrors?: boolean } = {},
+      options: { quiet?: boolean; ignoreErrors?: boolean; checkRemote?: boolean } = {},
     ) => {
       const requestId = refreshRequestId.current + 1;
       refreshRequestId.current = requestId;
@@ -137,18 +140,13 @@ export default function App() {
         setError(null);
       }
       try {
-        const nextSnapshot = await api.scanRepository(repoPath);
+        const nextSnapshot = options.checkRemote
+          ? await api.scanRepository(repoPath, true)
+          : await api.scanRepository(repoPath);
         if (requestId !== refreshRequestId.current) return;
+        snapshotsRef.current = upsertSnapshot(snapshotsRef.current, nextSnapshot);
         startTransition(() => {
-          setSnapshots((current) => {
-            const exists = current.some(
-              (snapshot) => snapshot.repo.path === nextSnapshot.repo.path,
-            );
-            if (!exists) return [nextSnapshot, ...current];
-            return current.map((snapshot) =>
-              snapshot.repo.path === nextSnapshot.repo.path ? nextSnapshot : snapshot,
-            );
-          });
+          setSnapshots((current) => upsertSnapshot(current, nextSnapshot));
         });
       } catch (reason) {
         if (requestId === refreshRequestId.current && !options.ignoreErrors) {
@@ -204,6 +202,51 @@ export default function App() {
     });
   }, [refreshRepository]);
 
+  const refreshSelectedRepositoryFromRemote = useCallback(async () => {
+    const snapshots = snapshotsRef.current;
+    const repoPath = selectedRepoPathRef.current ?? snapshots[0]?.repo.path;
+    if (!repoPath) {
+      await refresh();
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      await api.fetchRepository(repoPath);
+      await refreshRepository(repoPath, { quiet: true, checkRemote: true });
+    } catch (reason) {
+      pushFailure(reason);
+    } finally {
+      setLoading(false);
+      setInitialized(true);
+    }
+  }, [pushFailure, refresh, refreshRepository]);
+
+  const checkSelectedRepositoryRemote = useCallback(() => {
+    if (
+      autoRefreshBlockedRef.current ||
+      remoteRefreshInFlightRef.current ||
+      document.visibilityState !== "visible"
+    ) {
+      return;
+    }
+    const snapshots = snapshotsRef.current;
+    const repoPath = selectedRepoPathRef.current ?? snapshots[0]?.repo.path;
+    if (!repoPath) return;
+
+    remoteRefreshInFlightRef.current = true;
+    void api
+      .fetchRepository(repoPath)
+      .then(() =>
+        refreshRepository(repoPath, { quiet: true, ignoreErrors: true, checkRemote: true }),
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        remoteRefreshInFlightRef.current = false;
+      });
+  }, [refreshRepository]);
+
   useEffect(() => {
     const refreshOnFocus = () => autoRefreshSelectedRepository();
     const refreshOnVisible = () => {
@@ -225,6 +268,15 @@ export default function App() {
       window.clearInterval(intervalId);
     };
   }, [autoRefreshSelectedRepository]);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(
+      checkSelectedRepositoryRemote,
+      REMOTE_REFRESH_INTERVAL_MS,
+    );
+
+    return () => window.clearInterval(intervalId);
+  }, [checkSelectedRepositoryRemote]);
 
   useEffect(() => {
     if (!orderedSnapshots.length) {
@@ -561,7 +613,7 @@ export default function App() {
         updateStatus={updateNotice.kind}
         selectedRepoPath={selectedSnapshot?.repo.path ?? null}
         onAddRepository={addRepository}
-        onRefresh={refresh}
+        onRefresh={() => void refreshSelectedRepositoryFromRemote()}
         onCheckForUpdates={() => void checkForUpdates()}
         onSelectRepository={selectRepository}
         onRemoveRepository={(path) => void removeRepository(path)}
@@ -682,10 +734,10 @@ export default function App() {
                 </button>
               }
               onOpen={openPath}
-              onFetch={(repoPath) => run(() => api.fetchRepository(repoPath), repoPath)}
               onPull={(path) => run(() => api.pullWorktree(path), selectedNode?.data.repoPath)}
               onPush={(path) => run(() => api.pushBranch(path), selectedNode?.data.repoPath)}
               onStash={(path) => run(() => api.stashWorktree(path), selectedNode?.data.repoPath)}
+              onPopStash={(repoPath, stash) => run(() => api.popStash(repoPath, stash), repoPath)}
               onCreateWorktree={createWorktree}
               onCheckoutBranch={(repoPath, branch) =>
                 run(() => api.checkoutBranch(repoPath, branch), repoPath)
@@ -803,6 +855,14 @@ function prependRepositoryOrder(currentOrder: string[], paths: string[]) {
   const nextPaths = uniquePaths(paths);
   const nextPathSet = new Set(nextPaths);
   return [...nextPaths, ...currentOrder.filter((path) => !nextPathSet.has(path))];
+}
+
+function upsertSnapshot(current: RepositorySnapshot[], nextSnapshot: RepositorySnapshot) {
+  const exists = current.some((snapshot) => snapshot.repo.path === nextSnapshot.repo.path);
+  if (!exists) return [nextSnapshot, ...current];
+  return current.map((snapshot) =>
+    snapshot.repo.path === nextSnapshot.repo.path ? nextSnapshot : snapshot,
+  );
 }
 
 function orderSnapshots(snapshots: RepositorySnapshot[], order: string[]) {

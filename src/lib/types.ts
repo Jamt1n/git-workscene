@@ -67,6 +67,8 @@ export interface BranchSnapshot {
   upstream: string | null;
   ahead: number;
   behind: number;
+  remoteChecked?: boolean;
+  remoteTipSha?: string | null;
   isMergedToDefault: boolean;
   worktreePath: string | null;
   lastCommit: CommitSummary | null;

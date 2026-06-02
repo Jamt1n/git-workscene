@@ -9,6 +9,14 @@ import { dirtyTotal } from "./types";
 
 export type GitNodeKind = "repository" | "worktree" | "branch" | "stash";
 export type BranchMode = "all" | "focused";
+export type RemoteStatus =
+  | "local"
+  | "synced"
+  | "ahead"
+  | "behind"
+  | "diverged"
+  | "missing"
+  | "stale";
 export type GitEdgeKind =
   | "worktree"
   | "dirtyWorktree"
@@ -26,11 +34,15 @@ export interface GitNodeData extends Record<string, unknown> {
   path?: string;
   branch?: string;
   upstream?: string;
+  stashId?: string;
   defaultBranch?: string;
   isActive?: boolean;
   isMainWorktree?: boolean;
   ahead?: number;
   behind?: number;
+  remoteStatus?: RemoteStatus;
+  remoteChecked?: boolean;
+  remoteTipSha?: string | null;
   lastCommitSha?: string;
   upstreamTipSha?: string;
   dirtyCount?: number;
@@ -314,11 +326,40 @@ function branchNode(
       isActive: Boolean(branch.worktreePath),
       ahead: branch.ahead,
       behind: branch.behind,
+      remoteStatus: branchRemoteStatus(branch, upstreamBranch),
+      remoteChecked: branch.remoteChecked,
+      remoteTipSha: branch.remoteTipSha,
       lastCommitSha: branch.lastCommit?.sha,
       upstreamTipSha: upstreamBranch?.lastCommit?.sha,
       dirtyCount: worktree ? dirtyTotal(worktree.dirtySummary) : 0,
     },
   };
+}
+
+function branchRemoteStatus(branch: BranchSnapshot, upstreamBranch?: BranchSnapshot): RemoteStatus {
+  if (!branch.upstream) return "local";
+  if (branch.remoteChecked && !branch.remoteTipSha) return "missing";
+  if (
+    branch.remoteChecked &&
+    branch.remoteTipSha &&
+    upstreamBranch?.lastCommit?.sha &&
+    upstreamBranch.lastCommit.sha !== branch.remoteTipSha
+  ) {
+    return "stale";
+  }
+  if (!upstreamBranch) return "missing";
+  if (branch.ahead && branch.behind) return "diverged";
+  if (branch.behind) return "behind";
+  if (branch.ahead) return "ahead";
+  if (
+    branch.remoteChecked &&
+    branch.remoteTipSha &&
+    branch.lastCommit?.sha &&
+    branch.lastCommit.sha !== branch.remoteTipSha
+  ) {
+    return "behind";
+  }
+  return "synced";
 }
 
 function branchBadges(branch: BranchSnapshot) {
@@ -398,6 +439,7 @@ function stashNode(
       subtitle: stash.message,
       badges: ["stash"],
       repoPath,
+      stashId: stash.id,
     },
   };
 }

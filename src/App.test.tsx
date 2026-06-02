@@ -24,6 +24,7 @@ const deleteSelectedBranchesMock = vi.fn();
 const branchesOutsideTargetsPreviewMock = vi.fn();
 const listBranchCommitsMock = vi.fn();
 const listWorktreeChangesMock = vi.fn();
+const fetchRepositoryMock = vi.fn();
 const checkoutBranchMock = vi.fn();
 const fastForwardBranchMock = vi.fn();
 const createWorktreeMock = vi.fn();
@@ -99,10 +100,11 @@ vi.mock("./lib/api", () => ({
   scanAllRepositories: (...args: unknown[]) => scanAllRepositoriesMock(...args),
   scanRepository: (...args: unknown[]) => scanRepositoryMock(...args),
   openPath: vi.fn(),
-  fetchRepository: vi.fn(),
+  fetchRepository: (...args: unknown[]) => fetchRepositoryMock(...args),
   pullWorktree: (...args: unknown[]) => pullWorktreeMock(...args),
   pushBranch: vi.fn(),
   stashWorktree: vi.fn(),
+  popStash: vi.fn(),
   createWorktree: (...args: unknown[]) => createWorktreeMock(...args),
   deleteWorktreePreview: (...args: unknown[]) => deleteWorktreePreviewMock(...args),
   deleteBranchPreview: (...args: unknown[]) => deleteBranchPreviewMock(...args),
@@ -268,6 +270,7 @@ describe("App", () => {
     pullWorktreeMock.mockResolvedValue({});
     listBranchCommitsMock.mockResolvedValue({ commits: [], hasMore: false });
     listWorktreeChangesMock.mockResolvedValue([]);
+    fetchRepositoryMock.mockResolvedValue({});
     addRepositoriesMock.mockResolvedValue([{
       id: "/tmp/repo",
       path: "/tmp/repo",
@@ -508,6 +511,31 @@ describe("App", () => {
       expect(scanRepositoryMock).toHaveBeenCalledWith("/tmp/repo");
       expect(screen.getByTestId("canvas-view")).toHaveTextContent("branches:2");
     });
+  });
+
+  it("checks remote refs before a manual repository refresh", async () => {
+    const initial = snapshotFixture();
+    const updated = snapshotFixture();
+    updated.localBranches[0] = {
+      ...updated.localBranches[0],
+      ahead: 0,
+      behind: 2,
+    };
+    scanAllRepositoriesMock.mockResolvedValue([initial]);
+    scanRepositoryMock.mockResolvedValue(updated);
+
+    render(<App />);
+
+    expect(await screen.findByTestId("canvas-view")).toHaveTextContent("branches:1");
+    fireEvent.click(screen.getByRole("button", { name: "Check remote and refresh" }));
+
+    await waitFor(() => {
+      expect(fetchRepositoryMock).toHaveBeenCalledWith("/tmp/repo");
+      expect(scanRepositoryMock).toHaveBeenCalledWith("/tmp/repo", true);
+    });
+    expect(fetchRepositoryMock.mock.invocationCallOrder[0]).toBeLessThan(
+      scanRepositoryMock.mock.invocationCallOrder[0],
+    );
   });
 
   it("filters repositories by name and path", async () => {
@@ -752,7 +780,7 @@ describe("App", () => {
 
     await screen.findByTestId("canvas-view");
     fireEvent.click(screen.getByRole("button", { name: "Select branch node" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Update local" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Fast-forward" }));
 
     await waitFor(() => {
       expect(fastForwardBranchMock).toHaveBeenCalledWith("/tmp/repo", "feature/demo");
@@ -972,7 +1000,12 @@ describe("App", () => {
   });
 
   it("creates a worktree from the inspector dialog and refreshes the repository", async () => {
-    scanAllRepositoriesMock.mockResolvedValue([snapshotFixture()]);
+    const snapshot = snapshotFixture();
+    snapshot.localBranches[0] = {
+      ...snapshot.localBranches[0],
+      worktreePath: null,
+    };
+    scanAllRepositoriesMock.mockResolvedValue([snapshot]);
 
     render(<App />);
 

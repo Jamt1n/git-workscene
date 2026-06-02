@@ -18,8 +18,18 @@ describe("api wrappers", () => {
     ["addRepositories", () => api.addRepositories("/work"), "add_repositories", { path: "/work" }],
     ["listRepositories", () => api.listRepositories(), "list_repositories", undefined],
     ["removeRepository", () => api.removeRepository("/repo"), "remove_repository", { path: "/repo" }],
-    ["scanAllRepositories", () => api.scanAllRepositories(), "scan_all_repositories", undefined],
-    ["scanRepository", () => api.scanRepository("/repo"), "scan_repository", { path: "/repo" }],
+    [
+      "scanAllRepositories",
+      () => api.scanAllRepositories(),
+      "scan_all_repositories",
+      { checkRemote: false },
+    ],
+    [
+      "scanRepository",
+      () => api.scanRepository("/repo"),
+      "scan_repository",
+      { path: "/repo", checkRemote: false },
+    ],
     [
       "deleteWorktreePreview",
       () => api.deleteWorktreePreview("/repo", "/repo-wt"),
@@ -113,6 +123,7 @@ describe("api wrappers", () => {
     ["pullWorktree", () => api.pullWorktree("/repo"), "pull_worktree", { worktreePath: "/repo" }],
     ["pushBranch", () => api.pushBranch("/repo"), "push_branch", { worktreePath: "/repo" }],
     ["stashWorktree", () => api.stashWorktree("/repo"), "stash_worktree", { worktreePath: "/repo" }],
+    ["popStash", () => api.popStash("/repo", "stash@{0}"), "pop_stash", { repoPath: "/repo", stash: "stash@{0}" }],
     ["openPath", () => api.openPath("/repo", "finder"), "open_path", { path: "/repo", kind: "finder" }],
   ])("%s invokes the expected Tauri command", async (_, call, command, payload) => {
     await call();

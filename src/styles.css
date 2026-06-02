@@ -710,6 +710,37 @@ input {
   color: #63d6b5;
 }
 
+.git-node-branch.remote-behind,
+.git-node-branch.remote-diverged,
+.git-node-branch.remote-missing,
+.git-node-branch.remote-stale {
+  border-color: rgba(226, 93, 122, 0.66);
+}
+
+.git-node-branch.remote-ahead {
+  border-color: rgba(243, 179, 91, 0.62);
+}
+
+.remote-sync-dot {
+  position: absolute;
+  top: 11px;
+  right: 11px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #e25d7a;
+  box-shadow:
+    0 0 0 3px rgba(226, 93, 122, 0.16),
+    0 0 18px rgba(226, 93, 122, 0.55);
+}
+
+.remote-ahead .remote-sync-dot {
+  background: #f3b35b;
+  box-shadow:
+    0 0 0 3px rgba(243, 179, 91, 0.16),
+    0 0 18px rgba(243, 179, 91, 0.5);
+}
+
 .git-node-stash {
   border-color: rgba(243, 179, 91, 0.38);
 }

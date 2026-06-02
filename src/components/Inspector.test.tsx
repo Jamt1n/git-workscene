@@ -5,10 +5,10 @@ import type { GitFlowNode } from "../lib/graph";
 
 const handlers = {
   onOpen: vi.fn(),
-  onFetch: vi.fn(),
   onPull: vi.fn(),
   onPush: vi.fn(),
   onStash: vi.fn(),
+  onPopStash: vi.fn(),
   onCreateWorktree: vi.fn(),
   onCheckoutBranch: vi.fn(),
   onFastForwardBranch: vi.fn(),
@@ -149,6 +149,22 @@ function inactiveUpstreamBranchNode(): GitFlowNode {
     upstream: "origin/master",
   };
   return node;
+}
+
+function stashNode(): GitFlowNode {
+  return {
+    id: "stash:/tmp/repo:stash@{0}",
+    type: "gitNode",
+    position: { x: 0, y: 0 },
+    data: {
+      kind: "stash",
+      title: "stash@{0}",
+      subtitle: "WIP on feature/demo",
+      badges: ["stash"],
+      repoPath: "/tmp/repo",
+      stashId: "stash@{0}",
+    },
+  };
 }
 
 const cleanupPreview = {
@@ -426,8 +442,8 @@ describe("Inspector", () => {
       />,
     );
 
-    const current = screen.getByRole("button", { name: "Current" });
-    expect(current).toBeDisabled();
+    expect(screen.getByText("active in worktree")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Checkout" })).not.toBeInTheDocument();
     expect(handlers.onCheckoutBranch).not.toHaveBeenCalled();
   });
 
@@ -473,27 +489,25 @@ describe("Inspector", () => {
     expect(await screen.findByText("Pulled latest changes")).toBeInTheDocument();
   });
 
-  it("makes fetch feedback clear for tracked branches", async () => {
-    const fetch = deferred<boolean>();
-    handlers.onFetch.mockReturnValueOnce(fetch.promise);
+  it("pops a selected stash with immediate feedback", async () => {
+    const pop = deferred<boolean>();
+    handlers.onPopStash.mockReturnValueOnce(pop.promise);
     render(
       <Inspector
-        selectedNode={behindUpstreamBranchNode()}
+        selectedNode={stashNode()}
         preview={null}
         {...handlers}
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pop stash" }));
 
-    expect(handlers.onFetch).toHaveBeenCalledWith("/tmp/repo");
-    expect(screen.getByRole("button", { name: "Fetching..." })).toBeDisabled();
+    expect(handlers.onPopStash).toHaveBeenCalledWith("/tmp/repo", "stash@{0}");
+    expect(screen.getByRole("button", { name: "Popping..." })).toBeDisabled();
 
-    fetch.resolve(true);
+    pop.resolve(true);
 
-    expect(
-      await screen.findByText("Fetched remote refs; local branch is unchanged"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Popped stash@{0}")).toBeInTheDocument();
   });
 
   it("opens a create worktree dialog with immediate feedback", async () => {
@@ -557,25 +571,31 @@ describe("Inspector", () => {
   it("fast-forwards a tracked branch that is only behind", async () => {
     const fastForward = deferred<boolean>();
     handlers.onFastForwardBranch.mockReturnValueOnce(fastForward.promise);
+    const node = behindUpstreamBranchNode();
+    node.data = {
+      ...node.data,
+      isActive: false,
+      path: undefined,
+    };
     render(
       <Inspector
-        selectedNode={behindUpstreamBranchNode()}
+        selectedNode={node}
         preview={null}
         {...handlers}
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Update local" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fast-forward" }));
 
     expect(handlers.onFastForwardBranch).toHaveBeenCalledWith("/tmp/repo", "feature/demo");
     expect(screen.getByRole("button", { name: "Updating..." })).toBeDisabled();
 
     fastForward.resolve(true);
 
-    expect(await screen.findByText("Updated local feature/demo")).toBeInTheDocument();
+    expect(await screen.findByText("Fast-forwarded feature/demo")).toBeInTheDocument();
   });
 
-  it("does not fast-forward a branch with local commits", () => {
+  it("does not offer fast-forward for a branch with local commits", () => {
     render(
       <Inspector
         selectedNode={divergedUpstreamBranchNode()}
@@ -584,7 +604,7 @@ describe("Inspector", () => {
       />,
     );
 
-    expect(screen.getByRole("button", { name: "Update local" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Fast-forward" })).not.toBeInTheDocument();
   });
 
   it("shows the tracking target for inactive tracked branches", async () => {
@@ -797,6 +817,33 @@ describe("Inspector", () => {
     expect(handlers.onLoadBranchCommits).toHaveBeenCalledTimes(4);
   });
 
+  it("warns when the live remote tip has moved beyond the local cache", async () => {
+    const node = upstreamBranchNode();
+    node.data = {
+      ...node.data,
+      remoteChecked: true,
+      remoteTipSha: "live-remote",
+      lastCommitSha: "cached-local",
+      upstreamTipSha: "cached-local",
+    };
+
+    render(
+      <Inspector
+        selectedNode={node}
+        preview={null}
+        {...handlers}
+      />,
+    );
+
+    expect(await screen.findByText("Remote updated")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "origin/feature/demo changed on the server; refresh remote refs before comparing commits.",
+      ),
+    ).toBeInTheDocument();
+    expect(document.querySelector(".commit-compare-row")).not.toBeInTheDocument();
+  });
+
   it("explains that a behind branch needs a local update after fetch", async () => {
     handlers.onLoadBranchCommits.mockImplementation(
       async (_repoPath: string, branch: string) => ({
@@ -825,7 +872,7 @@ describe("Inspector", () => {
     expect(await screen.findByText("0 ahead / 3 behind")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Fetch updated origin/feature/demo; use Update local to move this branch forward.",
+        "origin/feature/demo is ahead; fast-forward to move this branch forward.",
       ),
     ).toBeInTheDocument();
   });

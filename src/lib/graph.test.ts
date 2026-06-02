@@ -174,6 +174,38 @@ describe("buildGraph", () => {
     expect(branch?.data.upstream).toBe("origin/feature/demo");
   });
 
+  it("marks branches when live remote tips are newer than the local cache", () => {
+    const snapshot = snapshotFixture();
+    snapshot.localBranches[0] = {
+      ...snapshot.localBranches[0],
+      ahead: 0,
+      behind: 0,
+      remoteChecked: true,
+      remoteTipSha: "remote-live",
+      lastCommit: {
+        sha: "local-cached",
+        shortSha: "local",
+        subject: "local cached tip",
+        relativeTime: "1 hour ago",
+      },
+    };
+    snapshot.remoteBranches[0] = {
+      ...snapshot.remoteBranches[0],
+      lastCommit: {
+        sha: "local-cached",
+        shortSha: "local",
+        subject: "local cached tip",
+        relativeTime: "1 hour ago",
+      },
+    };
+
+    const graph = buildGraph([snapshot]);
+    const branch = graph.nodes.find((node) => node.data.kind === "branch");
+
+    expect(branch?.data.remoteStatus).toBe("stale");
+    expect(branch?.data.remoteTipSha).toBe("remote-live");
+  });
+
   it("orders graph columns by created time descending", () => {
     const snapshot = snapshotFixture();
     snapshot.worktrees.push({
@@ -294,6 +326,9 @@ describe("buildGraph", () => {
     const shown = buildGraph([snapshotFixture()], { branchMode: "all", showStashes: true });
 
     expect(shown.nodes.some((node) => node.data.title === "stash@{0}")).toBe(true);
+    expect(shown.nodes.find((node) => node.data.kind === "stash")?.data.stashId).toBe(
+      "stash@{0}",
+    );
     expect(shown.edges.some((edge) => edge.className === "git-edge git-edge-stash")).toBe(true);
   });
 });

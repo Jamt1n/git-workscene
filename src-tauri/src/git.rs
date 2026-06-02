@@ -2,7 +2,7 @@ use crate::models::{
     BranchSnapshot, CommandResult, CommitListItem, CommitPage, CommitSummary, DirtySummary,
     FileChangeItem, RepositoryRecord, RepositorySnapshot, StashSnapshot, WorktreeSnapshot,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -111,15 +111,37 @@ pub fn normalize_repository_record(repo: &RepositoryRecord) -> Result<Repository
 }
 
 pub fn scan_repository(repo: &RepositoryRecord) -> Result<RepositorySnapshot, String> {
+    scan_repository_with_remote(repo, false)
+}
+
+pub fn scan_repository_with_remote(
+    repo: &RepositoryRecord,
+    check_remote: bool,
+) -> Result<RepositorySnapshot, String> {
     let normalized_repo = normalize_repository_record(repo)?;
     let root = PathBuf::from(&normalized_repo.path);
 
     let worktrees = scan_worktrees(&root)?;
     let default_branch = default_branch(&root);
     let merged = merged_branches(&root, default_branch.as_deref());
-    let local_branches = scan_branches(&root, false, &merged)?;
+    let mut local_branches = scan_branches(&root, false, &merged)?;
     let remote_branches = scan_upstream_remote_branches(&root, &local_branches)?;
     let stashes = scan_stashes(&root)?;
+    let mut diagnostics = Vec::new();
+
+    if check_remote {
+        match live_upstream_tips(&root, &local_branches) {
+            Ok(remote_tips) => {
+                for branch in &mut local_branches {
+                    if let Some(upstream) = &branch.upstream {
+                        branch.remote_checked = true;
+                        branch.remote_tip_sha = remote_tips.get(upstream).cloned();
+                    }
+                }
+            }
+            Err(error) => diagnostics.push(format!("Remote check failed: {error}")),
+        }
+    }
 
     Ok(RepositorySnapshot {
         repo: normalized_repo,
@@ -128,7 +150,7 @@ pub fn scan_repository(repo: &RepositoryRecord) -> Result<RepositorySnapshot, St
         local_branches,
         remote_branches,
         stashes,
-        diagnostics: Vec::new(),
+        diagnostics,
     })
 }
 
@@ -751,6 +773,18 @@ pub fn stash_worktree(worktree_path: &Path) -> Result<CommandResult, String> {
     Ok(result("Stashed worktree changes", &root, &args))
 }
 
+pub fn pop_stash(repo_path: &Path, stash: &str) -> Result<CommandResult, String> {
+    let root = discover_repository_owner(repo_path)?;
+    let stash = stash.trim();
+    if stash.is_empty() {
+        return Err("Stash id is empty".to_string());
+    }
+
+    let args = vec!["stash", "pop", stash];
+    run_git(&root, &args)?;
+    Ok(result(&format!("Popped {stash}"), &root, &args))
+}
+
 pub fn open_path(path: &Path, kind: &str) -> Result<CommandResult, String> {
     if !path.exists() {
         return Err(format!("Path does not exist: {}", path.to_string_lossy()));
@@ -977,6 +1011,52 @@ fn scan_upstream_remote_branches(
         .collect())
 }
 
+fn live_upstream_tips(
+    repo_path: &Path,
+    local_branches: &[BranchSnapshot],
+) -> Result<HashMap<String, String>, String> {
+    let mut refs_by_remote: HashMap<String, Vec<(String, String)>> = HashMap::new();
+
+    for branch in local_branches {
+        let Some(upstream) = &branch.upstream else {
+            continue;
+        };
+        let Some((remote, branch_name)) = upstream.split_once('/') else {
+            continue;
+        };
+        refs_by_remote
+            .entry(remote.to_string())
+            .or_default()
+            .push((upstream.clone(), format!("refs/heads/{branch_name}")));
+    }
+
+    let mut tips = HashMap::new();
+    for (remote, refs) in refs_by_remote {
+        let mut args = vec![OsString::from("ls-remote"), OsString::from(remote.as_str())];
+        args.extend(refs.iter().map(|(_, ref_name)| OsString::from(ref_name)));
+        let output = run_git_os(repo_path, &args)?;
+        let ref_to_upstream = refs
+            .into_iter()
+            .map(|(upstream, ref_name)| (ref_name, upstream))
+            .collect::<HashMap<_, _>>();
+
+        for line in output.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(sha) = parts.next() else {
+                continue;
+            };
+            let Some(ref_name) = parts.next() else {
+                continue;
+            };
+            if let Some(upstream) = ref_to_upstream.get(ref_name) {
+                tips.insert(upstream.clone(), sha.to_string());
+            }
+        }
+    }
+
+    Ok(tips)
+}
+
 fn scan_branch_refs(
     repo_path: &Path,
     remote: bool,
@@ -1017,6 +1097,8 @@ fn scan_branch_refs(
             upstream,
             ahead,
             behind,
+            remote_checked: false,
+            remote_tip_sha: None,
             is_merged_to_default: merged.contains(&name),
             worktree_path: non_empty(parts[3]),
             last_commit: commit_summary(parts[6], parts[7], parts[8], parts[9]),
@@ -1817,6 +1899,24 @@ mod tests {
             .iter()
             .any(|stash| stash.message.contains("sandbox stash")));
         assert!(snapshot.stashes[0].created_at.parse::<u64>().unwrap() > 0);
+    }
+
+    #[test]
+    fn pops_selected_stash() {
+        let sandbox = SandboxRepo::create();
+        std::fs::write(sandbox.root.join("README.md"), "stashed\n").unwrap();
+        git(&sandbox.root, &["stash", "push", "-m", "root stash"]);
+
+        let result = pop_stash(&sandbox.root, "stash@{0}").unwrap();
+
+        assert!(result.ok);
+        assert!(result.summary.contains("stash@{0}"));
+        assert_eq!(
+            std::fs::read_to_string(sandbox.root.join("README.md")).unwrap(),
+            "stashed\n"
+        );
+        let stashes = run_git(&sandbox.root, &["stash", "list"]).unwrap();
+        assert!(stashes.is_empty());
     }
 
     #[test]
