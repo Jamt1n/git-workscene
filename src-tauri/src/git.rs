@@ -55,8 +55,16 @@ pub fn discover_repository_inputs(path: &Path) -> Result<Vec<PathBuf>, String> {
     }
 
     let canonical = path.canonicalize().map_err(|error| error.to_string())?;
-    let mut child_roots = Vec::new();
+    let mut roots = Vec::new();
     let mut seen = HashSet::new();
+
+    if is_repository_root(&canonical) {
+        if let Ok(owner_root) = discover_repository_owner(&canonical) {
+            if seen.insert(owner_root.clone()) {
+                roots.push(owner_root);
+            }
+        }
+    }
 
     if canonical.is_dir() {
         let mut children = canonical
@@ -87,17 +95,23 @@ pub fn discover_repository_inputs(path: &Path) -> Result<Vec<PathBuf>, String> {
                     continue;
                 };
                 if seen.insert(owner_root.clone()) {
-                    child_roots.push(owner_root);
+                    roots.push(owner_root);
                 }
             }
         }
     }
 
-    if !child_roots.is_empty() {
-        return Ok(child_roots);
+    if !roots.is_empty() {
+        return Ok(roots);
     }
 
     discover_repository_owner(&canonical).map(|root| vec![root])
+}
+
+fn is_repository_root(canonical: &Path) -> bool {
+    discover_repository(canonical)
+        .and_then(|root| root.canonicalize().map_err(|error| error.to_string()))
+        .is_ok_and(|root| root == canonical)
 }
 
 pub fn normalize_repository_record(repo: &RepositoryRecord) -> Result<RepositoryRecord, String> {
@@ -1835,6 +1849,26 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(names, vec!["repo-a", "repo-b"]);
+    }
+
+    #[test]
+    fn keeps_selected_repository_that_also_contains_nested_repositories() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let nested = workspace.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&workspace, &["init", "-b", "main"]);
+        git(&nested, &["init", "-b", "main"]);
+
+        let roots = discover_repository_inputs(&workspace).unwrap();
+
+        assert_eq!(
+            roots,
+            vec![
+                workspace.canonicalize().unwrap(),
+                nested.canonicalize().unwrap()
+            ]
+        );
     }
 
     #[test]
